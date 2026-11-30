@@ -242,6 +242,9 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 	if len(req.ResponseSchema) > 0 && !validResponseSchema(req.ResponseSchema) {
 		return domain.ChatResult{}, domain.NewError(domain.ErrorKindInvalidRequest, 0, "response_schema must be a JSON object", nil)
 	}
+	if req.ReasoningEffort != "" && !req.ReasoningEffort.Valid() {
+		return domain.ChatResult{}, domain.InvalidReasoningEffort(string(req.ReasoningEffort))
+	}
 
 	ctx, cancel := s.withBudget(ctx)
 	defer cancel()

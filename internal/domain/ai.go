@@ -31,6 +31,29 @@ type ChatRequest struct {
 	ResponseSchema  json.RawMessage
 	Tools           json.RawMessage
 	ToolChoice      json.RawMessage
+	// Empty leaves each provider on its own default.
+	ReasoningEffort ReasoningEffort
+}
+
+type ReasoningEffort string
+
+const (
+	ReasoningEffortNone   ReasoningEffort = "none"
+	ReasoningEffortLow    ReasoningEffort = "low"
+	ReasoningEffortMedium ReasoningEffort = "medium"
+	ReasoningEffortHigh   ReasoningEffort = "high"
+)
+
+func (e ReasoningEffort) Valid() bool {
+	switch e {
+	case ReasoningEffortNone, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh:
+		return true
+	}
+	return false
+}
+
+func InvalidReasoningEffort(value string) *AIError {
+	return NewError(ErrorKindInvalidRequest, 0, fmt.Sprintf("reasoning_effort must be one of none, low, medium, high (got %q)", value), nil)
 }
 
 type ChatMessage struct {

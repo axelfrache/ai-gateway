@@ -168,6 +168,9 @@ func (c *Client) Chat(ctx context.Context, model string, req domain.ChatRequest)
 	if rawJSONHasValue(req.ToolChoice) {
 		payload["tool_choice"] = c.toolChoice(req.ToolChoice)
 	}
+	if effort, ok := c.reasoningEffort(model, req.ReasoningEffort, c.openRouter && len(req.ResponseSchema) > 0); ok {
+		payload["reasoning_effort"] = effort
+	}
 
 	body, err := json.Marshal(payload)
 	if err != nil {

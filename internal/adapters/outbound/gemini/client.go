@@ -110,7 +110,7 @@ func (c *Client) Generate(ctx context.Context, model string, req domain.Generate
 		if finishReason := geminiResp.FirstFinishReason(); finishReason == "SAFETY" || finishReason == "RECITATION" {
 			return domain.GenerateResponse{}, domain.NewError(domain.ErrorKindSafety, httpResp.StatusCode, "Gemini stopped generation: "+finishReason, nil)
 		}
-		return domain.GenerateResponse{}, domain.NewError(domain.ErrorKindTemporary, httpResp.StatusCode, "Gemini returned no text", nil)
+		return domain.GenerateResponse{}, domain.NewError(domain.ErrorKindTemporary, httpResp.StatusCode, geminiResp.emptyOutputMessage("Gemini returned no text"), nil)
 	}
 
 	return domain.GenerateResponse{
@@ -135,10 +135,12 @@ func (c *Client) Chat(ctx context.Context, model string, req domain.ChatRequest)
 		}
 	}
 
-	if req.Temperature != nil || req.MaxOutputTokens != nil || len(req.ResponseSchema) > 0 {
+	thinking := thinkingConfigFor(model, req.ReasoningEffort, req.MaxOutputTokens)
+	if req.Temperature != nil || req.MaxOutputTokens != nil || len(req.ResponseSchema) > 0 || thinking != nil {
 		payload.GenerationConfig = &generationConfig{
 			Temperature:     req.Temperature,
 			MaxOutputTokens: req.MaxOutputTokens,
+			ThinkingConfig:  thinking,
 		}
 		if len(req.ResponseSchema) > 0 {
 			responseSchema, err := normalizeSchema(req.ResponseSchema)
@@ -169,6 +171,10 @@ func (c *Client) Chat(ctx context.Context, model string, req domain.ChatRequest)
 	}
 
 	geminiResp, statusCode, err := c.generateContent(ctx, model, payload)
+	if err != nil && thinking != nil && thinkingRejected(err) {
+		payload.GenerationConfig.ThinkingConfig = nil
+		geminiResp, statusCode, err = c.generateContent(ctx, model, payload)
+	}
 	if err != nil && len(payload.Tools) > 0 && schemaTooComplexError(err.Error()) {
 		// Array length bounds are what most often push a nested tool schema
 		// past Gemini's grammar limit, and they are hints the client still
@@ -192,7 +198,7 @@ func (c *Client) Chat(ctx context.Context, model string, req domain.ChatRequest)
 		if finishReason := geminiResp.FirstFinishReason(); finishReason == "SAFETY" || finishReason == "RECITATION" {
 			return domain.ChatResponse{}, domain.NewError(domain.ErrorKindSafety, statusCode, "Gemini stopped generation: "+finishReason, nil)
 		}
-		return domain.ChatResponse{}, domain.NewError(domain.ErrorKindTemporary, statusCode, err.Error(), nil)
+		return domain.ChatResponse{}, domain.NewError(domain.ErrorKindTemporary, statusCode, geminiResp.emptyOutputMessage(err.Error()), nil)
 	}
 
 	return domain.ChatResponse{
@@ -232,6 +238,7 @@ type generationConfig struct {
 	MaxOutputTokens  *int            `json:"maxOutputTokens,omitempty"`
 	ResponseMimeType string          `json:"responseMimeType,omitempty"`
 	ResponseSchema   json.RawMessage `json:"responseSchema,omitempty"`
+	ThinkingConfig   *thinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
 type tool struct {
