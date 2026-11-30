@@ -44,6 +44,12 @@ type AIService struct {
 	maxToolRounds int
 	health        *modelHealth
 	budget        time.Duration
+
+	routes          []Route
+	routeIndex      map[string][]string
+	toolRoutes      []ToolRoute
+	stickyToolModel bool
+	tokenLimits     map[string]int
 }
 
 // extra optionally carries [toolModels, jsonModels]. Either or both may be
@@ -108,7 +114,11 @@ func (s *AIService) resolveAlias(model string) ([]string, bool) {
 	case AliasJSON:
 		return append([]string(nil), s.jsonModels...), true
 	default:
-		return nil, false
+		name, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(model)), aliasProvider+":")
+		if !ok {
+			return nil, false
+		}
+		return s.routeChain(name)
 	}
 }
 
@@ -174,8 +184,10 @@ func (s *AIService) Generate(ctx context.Context, req domain.GenerateRequest) (d
 	if err != nil {
 		return domain.GenerateResult{}, err
 	}
+	models, skipped := s.fitting(models, estimateGenerateTokens(req))
 	models = s.health.order(models)
-	attempts := make([]domain.Attempt, 0, len(models))
+	attempts := make([]domain.Attempt, 0, len(models)+len(skipped))
+	attempts = append(attempts, skipped...)
 
 	ctx, cancel := s.withBudget(ctx)
 	defer cancel()
@@ -235,7 +247,7 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 	defer cancel()
 
 	if s.toolExecutor == nil {
-		return s.chatOnce(ctx, req)
+		return s.chatOnce(ctx, req, "")
 	}
 
 	current := req
@@ -244,6 +256,8 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 	fallbackUsed := false
 	// Each tool round is a billed model call, so the client sees the sum.
 	var usage domain.Usage
+	// With sticky routing, the model that answered a round leads the next one.
+	preferred := ""
 
 	for round := 0; round <= s.maxToolRounds; round++ {
 		tools, err := s.toolExecutor.ListTools(ctx)
@@ -255,8 +269,13 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 			return domain.ChatResult{Attempts: allAttempts}, err
 		}
 
-		result, err := s.chatOnce(ctx, current)
+		result, err := s.chatOnce(ctx, current, preferred)
 		allAttempts = append(allAttempts, result.Attempts...)
+		if s.stickyToolModel {
+			if model := succeededModel(result.Attempts); model != "" {
+				preferred = model
+			}
+		}
 		usage = usage.Add(result.Usage)
 		result.Usage = usage
 		if result.FallbackUsed || len(result.Attempts) > 1 {
@@ -309,13 +328,15 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 	return domain.ChatResult{Attempts: allAttempts, FallbackUsed: fallbackUsed}, domain.NoModelAvailable(len(allAttempts))
 }
 
-func (s *AIService) chatOnce(ctx context.Context, req domain.ChatRequest) (domain.ChatResult, error) {
+func (s *AIService) chatOnce(ctx context.Context, req domain.ChatRequest, preferred string) (domain.ChatResult, error) {
 	models, err := s.chatModelsFor(req)
 	if err != nil {
 		return domain.ChatResult{}, err
 	}
-	models = s.health.order(models)
-	attempts := make([]domain.Attempt, 0, len(models))
+	models, skipped := s.fitting(models, estimateChatTokens(req))
+	models = preferFirst(s.health.order(models), preferred)
+	attempts := make([]domain.Attempt, 0, len(models)+len(skipped))
+	attempts = append(attempts, skipped...)
 
 	chatProvider, ok := s.provider.(domain.ChatProvider)
 	if !ok {
@@ -371,6 +392,9 @@ func (s *AIService) Models() []domain.ModelInfo {
 	candidates := append([]string(nil), s.models...)
 	candidates = append(candidates, s.toolModels...)
 	candidates = append(candidates, s.jsonModels...)
+	for _, route := range s.routes {
+		candidates = append(candidates, route.Models...)
+	}
 	candidates = normalizeModels(candidates)
 	toolModels := map[string]struct{}{}
 	for _, model := range s.toolModels {
@@ -381,7 +405,7 @@ func (s *AIService) Models() []domain.ModelInfo {
 		jsonModels[model] = struct{}{}
 	}
 
-	models := make([]domain.ModelInfo, 0, len(candidates)+len(modelAliases))
+	models := make([]domain.ModelInfo, 0, len(candidates)+len(modelAliases)+len(s.routes))
 	order := 0
 	for _, alias := range modelAliases {
 		order++
@@ -393,6 +417,19 @@ func (s *AIService) Models() []domain.ModelInfo {
 			SupportsTools: alias.supportsTools,
 			SupportsJSON:  alias.supportsJSON,
 			Available:     s.isAliasAvailable(alias.name),
+		})
+	}
+	for _, route := range s.routes {
+		order++
+		name := aliasProvider + ":" + route.Name
+		models = append(models, domain.ModelInfo{
+			Name:          name,
+			Provider:      aliasProvider,
+			Model:         route.Name,
+			Order:         order,
+			SupportsTools: allIn(route.Models, toolModels),
+			SupportsJSON:  allIn(route.Models, jsonModels),
+			Available:     s.isAliasAvailable(name),
 		})
 	}
 	for _, model := range candidates {
@@ -411,6 +448,15 @@ func (s *AIService) Models() []domain.ModelInfo {
 		})
 	}
 	return models
+}
+
+func allIn(models []string, set map[string]struct{}) bool {
+	for _, model := range models {
+		if _, ok := set[model]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *AIService) isAliasAvailable(alias string) bool {
@@ -492,6 +538,15 @@ func (s *AIService) modelsFor(req domain.GenerateRequest) ([]string, error) {
 func (s *AIService) chatModelsFor(req domain.ChatRequest) ([]string, error) {
 	if strings.TrimSpace(req.Model) != "" && len(req.Models) > 0 {
 		return nil, domain.NewError(domain.ErrorKindInvalidRequest, 0, "use either model or models, not both", nil)
+	}
+	// A tool route only overrides a choice the client left to the gateway: no
+	// model at all, or a built-in alias. A pinned model, an explicit models
+	// list and a named route are all the client's own decision.
+	unpinned := strings.TrimSpace(req.Model) == "" && len(normalizeModels(req.Models)) == 0
+	if unpinned || isBuiltinAlias(req.Model) {
+		if models, ok := s.toolRouteChain(req); ok {
+			return models, nil
+		}
 	}
 	if strings.TrimSpace(req.Model) != "" {
 		if models, ok := s.resolveAlias(req.Model); ok {
