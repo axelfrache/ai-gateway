@@ -53,6 +53,25 @@ func main() {
 	if err != nil {
 		log.Fatalf("create AI service: %v", err)
 	}
+	routes := make([]application.Route, 0, len(cfg.Routes))
+	for _, route := range cfg.Routes {
+		// A route whose every model belongs to an unconfigured provider is a
+		// deployment mistake: failing here beats answering 503 on each request.
+		routes = append(routes, application.Route{Name: route.Name, Models: configuredFallbacks(route.Models, providers)})
+	}
+	if err := aiService.SetRoutes(routes); err != nil {
+		log.Fatalf("configure routes: %v", err)
+	}
+	toolRoutes := make([]application.ToolRoute, 0, len(cfg.ToolRoutes))
+	for _, rule := range cfg.ToolRoutes {
+		toolRoutes = append(toolRoutes, application.ToolRoute{Pattern: rule.Pattern, Route: rule.Route})
+	}
+	if err := aiService.SetToolRoutes(toolRoutes); err != nil {
+		log.Fatalf("configure tool routes: %v", err)
+	}
+	aiService.SetModelTokenLimits(cfg.ModelTokenLimits)
+	aiService.SetStickyToolModel(cfg.MCPStickyModel)
+
 	if len(cfg.MCPServers) > 0 {
 		servers := make([]mcp.ServerConfig, 0, len(cfg.MCPServers))
 		for _, server := range cfg.MCPServers {
@@ -88,7 +107,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		logr.Info("starting API", "addr", cfg.ServerAddr, "models", modelFallbacks, "tool_models", toolModelFallbacks, "json_models", jsonModelFallbacks, "mcp_servers", len(cfg.MCPServers))
+		logr.Info("starting API", "addr", cfg.ServerAddr, "models", modelFallbacks, "tool_models", toolModelFallbacks, "json_models", jsonModelFallbacks, "mcp_servers", len(cfg.MCPServers), "routes", len(routes), "tool_routes", len(toolRoutes))
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
 		}

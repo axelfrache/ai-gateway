@@ -64,6 +64,48 @@ Within a fallback chain, AI Gateway remembers (in memory, per process) which mod
 
 This state resets on restart and isn't shared across replicas.
 
+## Routing
+
+Everything in this section is optional. An instance that sets none of these variables resolves, lists and falls back exactly as described above.
+
+### Named routes
+
+`ROUTES` declares extra fallback chains, each exposed as the model `ai-gateway:<name>`:
+
+```env
+ROUTES=heavy=gemini:gemini-3.6-flash|groq:openai/gpt-oss-120b;light=gemini:gemini-3.1-flash-lite|mistral:ministral-3b-latest
+```
+
+Routes are separated by `;` and their models by `|`. A client then sends `"model": "ai-gateway:heavy"` for work a small model cannot do, and `"model": "ai-gateway:light"` for work that should not spend a large model's quota. A route never falls back outside its own chain: when every model of `heavy` fails, the request fails with `no_model_available` rather than landing on a small model.
+
+Routes appear in `GET /v1/models` and `GET /api/tags` after the built-in aliases. The names `auto`, `json` and `tools` are reserved, and a route left with no model from a configured provider stops the gateway at startup.
+
+### Tool routes
+
+`TOOL_ROUTES` picks a route from the tools a request carries, for clients that cannot choose the model per request:
+
+```env
+TOOL_ROUTES=emit_flow_draft=heavy,kube__*=heavy
+```
+
+A pattern is an exact tool name, or a prefix or suffix glob. Rules are evaluated in order and the first match wins. When `tool_choice` forces one function, only that function is matched; otherwise every offered tool is, including the MCP tools the gateway injects.
+
+A tool route only overrides a choice left to the gateway: a request with no `model`, or with a built-in alias. A pinned `provider:model`, a `models` list and a named route are never overridden.
+
+### Request size
+
+A static chain does not know how big a request is. `MODEL_TOKEN_LIMITS` declares the largest request worth sending to a model, so the gateway skips it instead of spending an attempt on a refusal:
+
+```env
+MODEL_TOKEN_LIMITS=groq:openai/gpt-oss-20b=8000,groq:openai/gpt-oss-120b=8000
+```
+
+The size is an estimate (request bytes divided by 4, completion tokens not counted), deliberately low: an underestimate costs one failed attempt, as before, while an overestimate would skip a model that could have answered. A skipped model is reported in `attempts` with `"status": "skipped"`. Models without an entry are never skipped.
+
+### Sticky model in the tool loop
+
+With `MCP_STICKY_MODEL=true`, the model that answered one round of the gateway-side MCP tool loop is tried first on the next round, so a conversation does not change model between a tool call and its result. It is still only a preference: if that model fails, the rest of the chain is tried as usual.
+
 ## Tool Calling
 
 `/v1/chat/completions` accepts OpenAI-compatible `tools`, `tool_choice`, assistant `tool_calls`, and `tool` result messages. When a request includes tools and no explicit model is set, AI Gateway uses the dedicated tool-capable fallback chain:

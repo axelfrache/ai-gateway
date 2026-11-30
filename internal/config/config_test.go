@@ -73,3 +73,62 @@ func TestFromEnvRejectsInvalidMCPServer(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestFromEnvLeavesRoutingOffByDefault(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "key")
+	t.Setenv("GATEWAY_API_KEYS", "gateway-key")
+	for _, key := range []string{"ROUTES", "TOOL_ROUTES", "MODEL_TOKEN_LIMITS", "MCP_STICKY_MODEL"} {
+		t.Setenv(key, "")
+	}
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Routes) != 0 || len(cfg.ToolRoutes) != 0 || len(cfg.ModelTokenLimits) != 0 || cfg.MCPStickyModel {
+		t.Fatalf("expected routing to be off, got %#v", cfg)
+	}
+}
+
+func TestFromEnvLoadsRouting(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "key")
+	t.Setenv("GATEWAY_API_KEYS", "gateway-key")
+	t.Setenv("ROUTES", "heavy=gemini:gemini-3.6-flash | openrouter:z-ai/glm-5.2:free; light=mistral:ministral-3b-latest;")
+	t.Setenv("TOOL_ROUTES", "emit_flow_draft=heavy, kube__*=light")
+	t.Setenv("MODEL_TOKEN_LIMITS", "groq:openai/gpt-oss-20b=8000")
+	t.Setenv("MCP_STICKY_MODEL", "true")
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Routes) != 2 || cfg.Routes[0].Name != "heavy" || len(cfg.Routes[0].Models) != 2 ||
+		cfg.Routes[0].Models[1] != "openrouter:z-ai/glm-5.2:free" || cfg.Routes[1].Models[0] != "mistral:ministral-3b-latest" {
+		t.Fatalf("unexpected routes: %#v", cfg.Routes)
+	}
+	if len(cfg.ToolRoutes) != 2 || cfg.ToolRoutes[0] != (ToolRoute{Pattern: "emit_flow_draft", Route: "heavy"}) ||
+		cfg.ToolRoutes[1] != (ToolRoute{Pattern: "kube__*", Route: "light"}) {
+		t.Fatalf("unexpected tool routes: %#v", cfg.ToolRoutes)
+	}
+	if cfg.ModelTokenLimits["groq:openai/gpt-oss-20b"] != 8000 || !cfg.MCPStickyModel {
+		t.Fatalf("unexpected limits or sticky flag: %#v", cfg)
+	}
+}
+
+func TestFromEnvRejectsInvalidRouting(t *testing.T) {
+	for key, value := range map[string]string{
+		"ROUTES":             "heavy",
+		"TOOL_ROUTES":        "emit_flow_draft",
+		"MODEL_TOKEN_LIMITS": "groq:x=lots",
+		"MCP_STICKY_MODEL":   "maybe",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv("GEMINI_API_KEY", "key")
+			t.Setenv("GATEWAY_API_KEYS", "gateway-key")
+			t.Setenv(key, value)
+			if _, err := FromEnv(); err == nil {
+				t.Fatalf("expected %s=%q to be rejected", key, value)
+			}
+		})
+	}
+}

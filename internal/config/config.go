@@ -59,6 +59,10 @@ type Config struct {
 	ModelFallbacks     []string
 	ToolModelFallbacks []string
 	JSONModelFallbacks []string
+	Routes             []Route
+	ToolRoutes         []ToolRoute
+	ModelTokenLimits   map[string]int
+	MCPStickyModel     bool
 	MCPServers         []MCPServer
 	MCPAllowedTools    []string
 	MCPDeniedTools     []string
@@ -67,6 +71,18 @@ type Config struct {
 	MCPToolTimeout     time.Duration
 	RequestTimeout     time.Duration
 	TotalTimeout       time.Duration
+}
+
+// Route is a named fallback chain, selectable as the model "ai-gateway:<Name>".
+type Route struct {
+	Name   string
+	Models []string
+}
+
+// ToolRoute sends requests carrying a tool that matches Pattern to Route.
+type ToolRoute struct {
+	Pattern string
+	Route   string
 }
 
 type MCPServer struct {
@@ -104,6 +120,23 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 
+	routes, err := routesFromEnv("ROUTES")
+	if err != nil {
+		return Config{}, err
+	}
+	toolRoutes, err := toolRoutesFromEnv("TOOL_ROUTES")
+	if err != nil {
+		return Config{}, err
+	}
+	modelTokenLimits, err := limitsFromEnv("MODEL_TOKEN_LIMITS")
+	if err != nil {
+		return Config{}, err
+	}
+	mcpStickyModel, err := boolFromEnv("MCP_STICKY_MODEL", false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		ServerAddr:       stringFromEnv("SERVER_ADDR", ":8080"),
 		GatewayAPIKeys:   csvFromEnv("GATEWAY_API_KEYS", csvFromEnv("GATEWAY_API_KEY", nil)),
@@ -121,6 +154,10 @@ func FromEnv() (Config, error) {
 		ModelFallbacks:     csvFromEnv("MODEL_FALLBACKS", csvFromEnv("GEMINI_MODEL_FALLBACKS", defaultModelFallbacks)),
 		ToolModelFallbacks: csvFromEnv("TOOL_MODEL_FALLBACKS", defaultToolModelFallbacks),
 		JSONModelFallbacks: csvFromEnv("JSON_MODEL_FALLBACKS", defaultModelFallbacks),
+		Routes:             routes,
+		ToolRoutes:         toolRoutes,
+		ModelTokenLimits:   modelTokenLimits,
+		MCPStickyModel:     mcpStickyModel,
 		MCPServers:         mcpServers,
 		MCPAllowedTools:    csvFromEnv("MCP_ALLOWED_TOOLS", nil),
 		MCPDeniedTools:     csvFromEnv("MCP_DENIED_TOOLS", nil),
@@ -159,6 +196,78 @@ func intFromEnv(key string, fallback int) (int, error) {
 		return 0, err
 	}
 	return parsed, nil
+}
+
+func boolFromEnv(key string, fallback bool) (bool, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, errors.New(key + " must be true or false")
+	}
+	return parsed, nil
+}
+
+// routesFromEnv parses "name=model|model;name=model". Routes are separated
+// by ";" and their models by "|" because model ids already use ":" and ",".
+func routesFromEnv(key string) ([]Route, error) {
+	var routes []Route
+	for _, entry := range strings.Split(os.Getenv(key), ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		name, chain, ok := strings.Cut(entry, "=")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" {
+			return nil, errors.New(key + " entries must use name=model|model")
+		}
+		var models []string
+		for _, model := range strings.Split(chain, "|") {
+			if model = strings.TrimSpace(model); model != "" {
+				models = append(models, model)
+			}
+		}
+		if len(models) == 0 {
+			return nil, errors.New(key + " route " + name + " has no model")
+		}
+		routes = append(routes, Route{Name: name, Models: models})
+	}
+	return routes, nil
+}
+
+// toolRoutesFromEnv parses "pattern=route,pattern=route", keeping the order:
+// the first matching rule wins.
+func toolRoutesFromEnv(key string) ([]ToolRoute, error) {
+	var rules []ToolRoute
+	for _, entry := range csvFromEnv(key, nil) {
+		pattern, route, ok := strings.Cut(entry, "=")
+		pattern = strings.TrimSpace(pattern)
+		route = strings.TrimSpace(route)
+		if !ok || pattern == "" || route == "" {
+			return nil, errors.New(key + " entries must use non-empty pattern=route")
+		}
+		rules = append(rules, ToolRoute{Pattern: pattern, Route: route})
+	}
+	return rules, nil
+}
+
+func limitsFromEnv(key string) (map[string]int, error) {
+	pairs, err := pairsFromEnv(key)
+	if err != nil {
+		return nil, err
+	}
+	limits := make(map[string]int, len(pairs))
+	for model, value := range pairs {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit <= 0 {
+			return nil, errors.New(key + " limit for " + model + " must be a positive integer")
+		}
+		limits[model] = limit
+	}
+	return limits, nil
 }
 
 func csvFromEnv(key string, fallback []string) []string {
