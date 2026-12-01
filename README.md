@@ -278,6 +278,30 @@ OPENAI_API_KEY=change-me
 
 `stream: true` is accepted and returned as a single server-sent event chunk.
 
+### Reasoning effort
+
+`reasoning_effort` takes `none`, `low`, `medium` or `high`, per request. Any other value is a `400`. Without the field, every provider keeps its own default and the request is sent exactly as before.
+
+Each model gets the closest setting it accepts, and models with no known control do not receive one, because a `400` from one provider stops the fallback chain:
+
+| Provider / models | `none` | `low` | `medium` | `high` |
+|-------------------|--------|-------|----------|--------|
+| Gemini 3.x Flash and Flash-Lite (before 3.8) | `thinkingLevel: minimal` | `low` | `medium` | `high` |
+| Gemini 3.8+, Gemini 3 Pro, Gemini 4 (thinking cannot be turned off) | `thinkingLevel: low` | `low` | `medium` (`high` on `gemini-3-pro*`) | `high` |
+| Gemini 2.5 Flash / Flash-Lite | `thinkingBudget: 0` | `1024` | `8192` | `24576` |
+| Gemini 2.5 Pro (thinking cannot be turned off) | `thinkingBudget: 128` | `1024` | `8192` | `24576` |
+| Gemma 4 (thinking is on or off) | `thinkingLevel: minimal` | `high` | `high` | `high` |
+| Groq `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `meta-models/muse-spark-open` | `low` | `low` | `medium` | `high` |
+| Groq `qwen/qwen3.8-27b` | `none` | `low` | `medium` | `high` |
+| Mistral `mistral-small-2603`, `mistral-medium-3-5` | `none` | `high` | `high` | `high` |
+| Mistral `mistral-large-4-0` | `low` | `low` | `medium` | `high` |
+| OpenRouter (any model) | `none` | `low` | `medium` | `high` |
+| Anything else (other Gemini/Gemma versions, `*-latest` Mistral aliases, other Groq models) | not sent | | | |
+
+Gemini counts thinking tokens against `max_tokens`. When the client sets `max_tokens`, thinking gets at most half of it: a Gemini 2.5 budget is cut to that share (and turned off, or set to the model's minimum, when the share is below it), and a thinking level is lowered until its budget above fits, down to the `none` setting. If a Gemini model still refuses the thinking setting, the request is retried once without it. When Gemini answers with nothing because thinking used the whole output limit, the attempt's error says so.
+
+OpenRouter receives the field unless the request carries a `response_format` schema: that request sets `provider.require_parameters`, under which the field would exclude every provider of a model that does not reason.
+
 ## Ollama-Compatible API
 
 AI Gateway also exposes a small Ollama-compatible surface for apps that expect Ollama-style endpoints.

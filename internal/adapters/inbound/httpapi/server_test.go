@@ -821,3 +821,68 @@ func TestChatCompletionsEndpointStreamsIndexedToolCallsAndUsage(t *testing.T) {
 		t.Fatalf("expected usage on the final chunk, got %+v", usage)
 	}
 }
+
+func TestChatCompletionsEndpointReasoningEffort(t *testing.T) {
+	tests := []struct {
+		name       string
+		effort     any
+		wantStatus int
+		want       domain.ReasoningEffort
+	}{
+		{"absent", nil, http.StatusOK, ""},
+		{"null", "null", http.StatusOK, ""},
+		{"none", "none", http.StatusOK, domain.ReasoningEffortNone},
+		{"low", "low", http.StatusOK, domain.ReasoningEffortLow},
+		{"medium", "medium", http.StatusOK, domain.ReasoningEffortMedium},
+		{"high", "high", http.StatusOK, domain.ReasoningEffortHigh},
+		{"unknown", "extreme", http.StatusBadRequest, ""},
+		{"wrong case", "High", http.StatusBadRequest, ""},
+		{"empty", "", http.StatusBadRequest, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := &capturingProvider{}
+			service, err := application.NewAIService(provider, []string{"gemini:gemini-3.6-flash"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := NewServer(service, slog.New(slog.DiscardHandler), []string{"test-key"}).Routes()
+
+			payload := map[string]any{
+				"messages": []map[string]any{{"role": "user", "content": "hello"}},
+			}
+			if tt.effort == "null" {
+				payload["reasoning_effort"] = nil
+			} else if tt.effort != nil {
+				payload["reasoning_effort"] = tt.effort
+			}
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer test-key")
+			rec := httptest.NewRecorder()
+
+			server.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("expected status %d, got %d: %s", tt.wantStatus, rec.Code, rec.Body.String())
+			}
+			if tt.wantStatus == http.StatusBadRequest {
+				if !strings.Contains(rec.Body.String(), "reasoning_effort must be one of none, low, medium, high") {
+					t.Fatalf("expected a reasoning_effort error, got %s", rec.Body.String())
+				}
+				if provider.model != "" {
+					t.Fatalf("expected no provider call, got one to %q", provider.model)
+				}
+				return
+			}
+			if provider.chatRequest.ReasoningEffort != tt.want {
+				t.Fatalf("expected reasoning effort %q, got %q", tt.want, provider.chatRequest.ReasoningEffort)
+			}
+		})
+	}
+}
