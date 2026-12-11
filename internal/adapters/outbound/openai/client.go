@@ -389,7 +389,8 @@ func classifyError(provider string, statusCode int, body []byte) error {
 		return domain.NewError(domain.ErrorKindAuth, statusCode, message, nil)
 	case statusCode == http.StatusNotFound:
 		return domain.NewError(domain.ErrorKindModelUnavailable, statusCode, message, nil)
-	case statusCode == http.StatusBadRequest && tokenLimitError(message):
+	case statusCode == http.StatusRequestEntityTooLarge,
+		statusCode == http.StatusBadRequest && tokenLimitError(message):
 		return domain.NewError(domain.ErrorKindModelUnavailable, statusCode, message, nil)
 	case statusCode == http.StatusBadRequest:
 		return domain.NewError(domain.ErrorKindInvalidRequest, statusCode, message, nil)
