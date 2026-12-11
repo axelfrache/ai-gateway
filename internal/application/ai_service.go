@@ -246,7 +246,7 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 	ctx, cancel := s.withBudget(ctx)
 	defer cancel()
 
-	if s.toolExecutor == nil {
+	if s.toolExecutor == nil || req.DisableServerTools {
 		return s.chatOnce(ctx, req, "")
 	}
 

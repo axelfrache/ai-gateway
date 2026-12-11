@@ -31,6 +31,9 @@ type ChatRequest struct {
 	ResponseSchema  json.RawMessage
 	Tools           json.RawMessage
 	ToolChoice      json.RawMessage
+	// DisableServerTools keeps the gateway's own MCP tools out of the request,
+	// for clients that declare and execute their tools themselves.
+	DisableServerTools bool
 }
 
 type ChatMessage struct {

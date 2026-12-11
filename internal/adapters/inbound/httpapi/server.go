@@ -38,6 +38,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/tags", s.requireAuth(http.HandlerFunc(s.ollamaTags)))
 	mux.Handle("GET /api/tags/available", s.requireAuth(http.HandlerFunc(s.ollamaTags)))
 	mux.Handle("POST /api/generate", s.requireAuth(http.HandlerFunc(s.ollamaGenerate)))
+	mux.Handle("GET /v1/capabilities", s.requireAuth(http.HandlerFunc(s.capabilities)))
 	mux.Handle("GET /v1/models", s.requireAuth(http.HandlerFunc(s.models)))
 	mux.Handle("GET /v1/models/available", s.requireAuth(http.HandlerFunc(s.models)))
 	mux.Handle("POST /v1/models/check", s.requireAuth(http.HandlerFunc(s.checkModels)))
@@ -48,6 +49,10 @@ func (s *Server) Routes() http.Handler {
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"client_managed_tools": true})
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -297,6 +302,8 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		ResponseSchema:  responseSchema,
 		Tools:           payload.Tools,
 		ToolChoice:      payload.ToolChoice,
+
+		DisableServerTools: payload.MCPEnabled != nil && !*payload.MCPEnabled,
 	})
 	if err != nil {
 		statusCode := statusCodeFor(err)
@@ -344,6 +351,7 @@ type chatCompletionRequest struct {
 	ResponseFormat      json.RawMessage `json:"response_format,omitempty"`
 	Tools               json.RawMessage `json:"tools,omitempty"`
 	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	MCPEnabled          *bool           `json:"mcp_enabled,omitempty"`
 }
 
 type chatMessage struct {
