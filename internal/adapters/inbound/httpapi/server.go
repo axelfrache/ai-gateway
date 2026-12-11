@@ -135,6 +135,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		MaxOutputTokens: payload.MaxOutputTokens,
 		ResponseSchema:  payload.ResponseSchema,
 	})
+	s.logAttempts(r, result.Attempts)
 	if err != nil {
 		statusCode := statusCodeFor(err)
 		writeError(w, statusCode, err.Error(), result.Attempts)
@@ -257,6 +258,7 @@ func (s *Server) ollamaGenerate(w http.ResponseWriter, r *http.Request) {
 		MaxOutputTokens: payload.Options.NumPredict,
 		ResponseSchema:  responseSchema,
 	})
+	s.logAttempts(r, result.Attempts)
 	if err != nil {
 		statusCode := statusCodeFor(err)
 		writeError(w, statusCode, err.Error(), result.Attempts)
@@ -305,6 +307,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 		DisableServerTools: payload.MCPEnabled != nil && !*payload.MCPEnabled,
 	})
+	s.logAttempts(r, result.Attempts)
 	if err != nil {
 		statusCode := statusCodeFor(err)
 		writeError(w, statusCode, err.Error(), result.Attempts)
@@ -363,12 +366,13 @@ type chatMessage struct {
 }
 
 type chatCompletionResponse struct {
-	ID      string                 `json:"id"`
-	Object  string                 `json:"object"`
-	Created int64                  `json:"created"`
-	Model   string                 `json:"model"`
-	Choices []chatCompletionChoice `json:"choices"`
-	Usage   chatCompletionUsage    `json:"usage"`
+	ID           string                 `json:"id"`
+	Object       string                 `json:"object"`
+	Created      int64                  `json:"created"`
+	Model        string                 `json:"model"`
+	Choices      []chatCompletionChoice `json:"choices"`
+	Usage        chatCompletionUsage    `json:"usage"`
+	FallbackUsed bool                   `json:"fallback_used"`
 }
 
 type chatCompletionChoice struct {
@@ -545,7 +549,23 @@ func newChatCompletionResponse(result domain.ChatResult) chatCompletionResponse 
 				FinishReason: &reason,
 			},
 		},
-		Usage: newChatCompletionUsage(result.Usage),
+		Usage:        newChatCompletionUsage(result.Usage),
+		FallbackUsed: result.FallbackUsed,
+	}
+}
+
+// logAttempts records which models a request tried and how long each took, to
+// tell a slow model from a long fallback chain. Prompts are never logged.
+func (s *Server) logAttempts(r *http.Request, attempts []domain.Attempt) {
+	for i, attempt := range attempts {
+		s.logger.InfoContext(r.Context(), "model attempt",
+			"path", r.URL.Path,
+			"attempt", i+1,
+			"model", attempt.Model,
+			"status", attempt.Status,
+			"latency_ms", attempt.LatencyMillis,
+			"error", attempt.Error,
+		)
 	}
 }
 
