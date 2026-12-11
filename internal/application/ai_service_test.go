@@ -656,3 +656,36 @@ func TestZeroBudgetLeavesTheChainUnbounded(t *testing.T) {
 		t.Fatalf("model = %q, want the fallback to still run", result.Model)
 	}
 }
+
+type abandonedProvider struct{ cancel context.CancelFunc }
+
+func (p abandonedProvider) Generate(ctx context.Context, _ string, _ domain.GenerateRequest) (domain.GenerateResponse, error) {
+	p.cancel()
+	return domain.GenerateResponse{}, domain.NewError(domain.ErrorKindTemporary, 0, "request was canceled", ctx.Err())
+}
+
+func (p abandonedProvider) Chat(ctx context.Context, _ string, _ domain.ChatRequest) (domain.ChatResponse, error) {
+	p.cancel()
+	return domain.ChatResponse{}, domain.NewError(domain.ErrorKindTemporary, 0, "request was canceled", ctx.Err())
+}
+
+func TestCanceledRequestDoesNotPenalizeTheModel(t *testing.T) {
+	for _, chat := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		service, err := NewAIService(abandonedProvider{cancel}, []string{"gemini:a", "gemini:b"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if chat {
+			_, err = service.Chat(ctx, domain.ChatRequest{Messages: []domain.ChatMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}})
+		} else {
+			_, err = service.Generate(ctx, domain.GenerateRequest{Prompt: "hi"})
+		}
+		if err == nil {
+			t.Fatal("expected the canceled request to fail")
+		}
+		if !service.health.available("gemini:a") {
+			t.Fatalf("chat=%t: a canceled request put the model on cooldown", chat)
+		}
+	}
+}
