@@ -47,6 +47,11 @@ func TestClientChatForwardsReasoningEffortOnlyWhereAccepted(t *testing.T) {
 		{"mistral medium 3.5 medium", mistral, "mistral-medium-3-5", "medium", nil, "high"},
 		{"mistral large 4 none falls back to low", mistral, "mistral-large-4-0", "none", nil, "low"},
 		{"mistral large 4 medium", mistral, "mistral-large-4-0", "medium", nil, "medium"},
+		{"mistral small 4 high", mistral, "mistral-small-2603", "high", nil, "high"},
+		{"mistral medium 3.5 none", mistral, "mistral-medium-3-5", "none", nil, "none"},
+		{"mistral medium alias is not trusted", mistral, "mistral-medium-latest", "high", nil, ""},
+		{"mistral medium dated id is not documented for reasoning", mistral, "mistral-medium-2604", "high", nil, ""},
+		{"mistral large 3 does not reason", mistral, "mistral-large-2512", "low", nil, ""},
 
 		{"openrouter forwards", openRouter, "openrouter/free", "medium", nil, "medium"},
 		{"openrouter forwards none", openRouter, "openai/gpt-oss-20b:free", "none", nil, "none"},

@@ -23,6 +23,14 @@ var referenceBudgets = map[domain.ReasoningEffort]int{
 	domain.ReasoningEffortHigh:   24576,
 }
 
+// unlistedThinkingModels are Gemini 3.x names missing from Google's thinking
+// table: which levels they take is unknown, so they keep their default rather
+// than risk a 400 that stops the fallback chain.
+var unlistedThinkingModels = map[string]struct{}{
+	"gemini-3.5-flash": {},
+	"gemini-3.7-flash": {},
+}
+
 // thinkingConfigFor maps a reasoning effort onto the model's thinking
 // controls. It returns nil when the effort is unset or the model family has
 // no thinking control the gateway knows how to set.
@@ -44,6 +52,9 @@ func thinkingConfigFor(model string, effort domain.ReasoningEffort, maxOutputTok
 		return &thinkingConfig{ThinkingLevel: "high"}
 	}
 
+	if _, unlisted := unlistedThinkingModels[name]; unlisted {
+		return nil
+	}
 	major, minor, ok := geminiVersion(name)
 	if !ok {
 		return nil

@@ -288,7 +288,7 @@ Each model gets the closest setting it accepts, and models with no known control
 
 | Provider / models | `none` | `low` | `medium` | `high` |
 |-------------------|--------|-------|----------|--------|
-| Gemini 3.x Flash and Flash-Lite (before 3.8) | `thinkingLevel: minimal` | `low` | `medium` | `high` |
+| Gemini 3.x Flash and Flash-Lite (before 3.8; not `gemini-3.5-flash` or `gemini-3.7-flash`) | `thinkingLevel: minimal` | `low` | `medium` | `high` |
 | Gemini 3.8+, Gemini 3 Pro, Gemini 4 (thinking cannot be turned off) | `thinkingLevel: low` | `low` | `medium` (`high` on `gemini-3-pro*`) | `high` |
 | Gemini 2.5 Flash / Flash-Lite | `thinkingBudget: 0` | `1024` | `8192` | `24576` |
 | Gemini 2.5 Pro (thinking cannot be turned off) | `thinkingBudget: 128` | `1024` | `8192` | `24576` |
@@ -298,7 +298,7 @@ Each model gets the closest setting it accepts, and models with no known control
 | Mistral `mistral-small-2603`, `mistral-medium-3-5` | `none` | `high` | `high` | `high` |
 | Mistral `mistral-large-4-0` | `low` | `low` | `medium` | `high` |
 | OpenRouter (any model) | `none` | `low` | `medium` | `high` |
-| Anything else (other Gemini/Gemma versions, `*-latest` Mistral aliases, other Groq models) | not sent | | | |
+| Anything else (other Gemini/Gemma versions, `gemini-3.5-flash` and `gemini-3.7-flash` which Google's thinking table leaves out, `*-latest` Mistral aliases, dated Mistral ids not documented for reasoning such as `mistral-medium-2604` and `mistral-large-2512`, other Groq models) | not sent | | | |
 
 Gemini counts thinking tokens against `max_tokens`. When the client sets `max_tokens`, thinking gets at most half of it: a Gemini 2.5 budget is cut to that share (and turned off, or set to the model's minimum, when the share is below it), and a thinking level is lowered until its budget above fits, down to the `none` setting. If a Gemini model still refuses the thinking setting, the request is retried once without it. When Gemini answers with nothing because thinking used the whole output limit, the attempt's error says so.
 
