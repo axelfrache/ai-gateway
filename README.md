@@ -129,6 +129,8 @@ openrouter:openai/gpt-oss-20b:free
 
 When `MCP_SERVERS` is configured, AI Gateway lists tools from each MCP server, injects them into chat completion requests, executes selected tool calls, appends tool results, and calls the model again until a final assistant response is produced.
 
+Clients that declare and execute their own tools can send `"mcp_enabled": false` to `/v1/chat/completions`: the gateway then injects no MCP tool and returns the model's tool calls as they are. `GET /v1/capabilities` returns `{"client_managed_tools": true}` so such a client can check support before sending any data.
+
 MCP tools are exposed as `server__tool_name`. For example, a Kubernetes MCP server named `kube` with a `get-pods` tool becomes `kube__get_pods`.
 
 The repository includes a small MCP smoke server for protocol testing. It exposes `smoke__status` and `smoke__echo`, has no side effects, and is enabled by default in Docker Compose.

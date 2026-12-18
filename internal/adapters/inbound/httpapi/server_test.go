@@ -886,3 +886,49 @@ func TestChatCompletionsEndpointReasoningEffort(t *testing.T) {
 		})
 	}
 }
+
+type recordingExecutor struct{ listed int }
+
+func (e *recordingExecutor) ListTools(context.Context) ([]domain.ToolDefinition, error) {
+	e.listed++
+	return []domain.ToolDefinition{{Name: "kube__get_pods"}}, nil
+}
+
+func (e *recordingExecutor) ExecuteTool(context.Context, string, string, string) (domain.ToolResult, error) {
+	return domain.ToolResult{}, nil
+}
+
+func TestChatCompletionsEndpointHonoursClientManagedTools(t *testing.T) {
+	provider := &capturingProvider{}
+	service, err := application.NewAIService(provider, []string{"gemini:gemini-3.6-flash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &recordingExecutor{}
+	service.SetToolExecutor(executor, 4)
+	server := NewServer(service, slog.New(slog.DiscardHandler), []string{"test-key"}).Routes()
+
+	capabilities := httptest.NewRequest(http.MethodGet, "/v1/capabilities", nil)
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, capabilities)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected capabilities to require auth, got %d", rec.Code)
+	}
+	capabilities.Header.Set("Authorization", "Bearer test-key")
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, capabilities)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"client_managed_tools":true`) {
+		t.Fatalf("unexpected capabilities: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"mcp_enabled":false,"messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("Authorization", "Bearer test-key")
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if executor.listed != 0 || len(provider.chatRequest.Tools) != 0 {
+		t.Fatal("gateway tools were exposed to a client-managed request")
+	}
+}

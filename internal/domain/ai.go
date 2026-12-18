@@ -33,6 +33,9 @@ type ChatRequest struct {
 	ToolChoice      json.RawMessage
 	// Empty leaves each provider on its own default.
 	ReasoningEffort ReasoningEffort
+	// DisableServerTools keeps the gateway's own MCP tools out of the request,
+	// for clients that declare and execute their tools themselves.
+	DisableServerTools bool
 }
 
 type ReasoningEffort string

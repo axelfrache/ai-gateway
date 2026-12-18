@@ -165,6 +165,15 @@ func budgetSpent(ctx context.Context, attempts []domain.Attempt) error {
 		fmt.Sprintf("request budget exhausted after %d attempt(s)", len(attempts)), ctx.Err())
 }
 
+// recordFailure puts a failing model on cooldown, unless the caller went away:
+// an abandoned request says nothing about the model it happened to be waiting on.
+func (s *AIService) recordFailure(ctx context.Context, model string, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	s.health.recordFailure(model, domain.Kind(err))
+}
+
 func (s *AIService) SetToolExecutor(executor domain.ToolExecutor, maxToolRounds int) {
 	s.toolExecutor = executor
 	if maxToolRounds > 0 {
@@ -218,7 +227,7 @@ func (s *AIService) Generate(ctx context.Context, req domain.GenerateRequest) (d
 		if err == nil {
 			err = domain.NewError(domain.ErrorKindTemporary, 0, "model returned an empty response", nil)
 		}
-		s.health.recordFailure(model, domain.Kind(err))
+		s.recordFailure(ctx, model, err)
 
 		attempts = append(attempts, domain.Attempt{
 			Model:         model,
@@ -249,7 +258,7 @@ func (s *AIService) Chat(ctx context.Context, req domain.ChatRequest) (domain.Ch
 	ctx, cancel := s.withBudget(ctx)
 	defer cancel()
 
-	if s.toolExecutor == nil {
+	if s.toolExecutor == nil || req.DisableServerTools {
 		return s.chatOnce(ctx, req, "")
 	}
 
@@ -374,7 +383,7 @@ func (s *AIService) chatOnce(ctx context.Context, req domain.ChatRequest, prefer
 		if err == nil {
 			err = domain.NewError(domain.ErrorKindTemporary, 0, "model returned an empty response", nil)
 		}
-		s.health.recordFailure(model, domain.Kind(err))
+		s.recordFailure(ctx, model, err)
 
 		attempts = append(attempts, domain.Attempt{
 			Model:         model,

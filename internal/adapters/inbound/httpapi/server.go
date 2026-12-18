@@ -38,6 +38,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/tags", s.requireAuth(http.HandlerFunc(s.ollamaTags)))
 	mux.Handle("GET /api/tags/available", s.requireAuth(http.HandlerFunc(s.ollamaTags)))
 	mux.Handle("POST /api/generate", s.requireAuth(http.HandlerFunc(s.ollamaGenerate)))
+	mux.Handle("GET /v1/capabilities", s.requireAuth(http.HandlerFunc(s.capabilities)))
 	mux.Handle("GET /v1/models", s.requireAuth(http.HandlerFunc(s.models)))
 	mux.Handle("GET /v1/models/available", s.requireAuth(http.HandlerFunc(s.models)))
 	mux.Handle("POST /v1/models/check", s.requireAuth(http.HandlerFunc(s.checkModels)))
@@ -48,6 +49,10 @@ func (s *Server) Routes() http.Handler {
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"client_managed_tools": true})
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +135,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		MaxOutputTokens: payload.MaxOutputTokens,
 		ResponseSchema:  payload.ResponseSchema,
 	})
+	s.logAttempts(r, result.Attempts)
 	if err != nil {
 		statusCode := statusCodeFor(err)
 		writeError(w, statusCode, err.Error(), result.Attempts)
@@ -252,6 +258,7 @@ func (s *Server) ollamaGenerate(w http.ResponseWriter, r *http.Request) {
 		MaxOutputTokens: payload.Options.NumPredict,
 		ResponseSchema:  responseSchema,
 	})
+	s.logAttempts(r, result.Attempts)
 	if err != nil {
 		statusCode := statusCodeFor(err)
 		writeError(w, statusCode, err.Error(), result.Attempts)
@@ -307,7 +314,10 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Tools:           payload.Tools,
 		ToolChoice:      payload.ToolChoice,
 		ReasoningEffort: reasoningEffort,
+
+		DisableServerTools: payload.MCPEnabled != nil && !*payload.MCPEnabled,
 	})
+	s.logAttempts(r, result.Attempts)
 	if err != nil {
 		statusCode := statusCodeFor(err)
 		writeError(w, statusCode, err.Error(), result.Attempts)
@@ -355,6 +365,7 @@ type chatCompletionRequest struct {
 	Tools               json.RawMessage `json:"tools,omitempty"`
 	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
 	ReasoningEffort     *string         `json:"reasoning_effort,omitempty"`
+	MCPEnabled          *bool           `json:"mcp_enabled,omitempty"`
 }
 
 type chatMessage struct {
@@ -366,12 +377,13 @@ type chatMessage struct {
 }
 
 type chatCompletionResponse struct {
-	ID      string                 `json:"id"`
-	Object  string                 `json:"object"`
-	Created int64                  `json:"created"`
-	Model   string                 `json:"model"`
-	Choices []chatCompletionChoice `json:"choices"`
-	Usage   chatCompletionUsage    `json:"usage"`
+	ID           string                 `json:"id"`
+	Object       string                 `json:"object"`
+	Created      int64                  `json:"created"`
+	Model        string                 `json:"model"`
+	Choices      []chatCompletionChoice `json:"choices"`
+	Usage        chatCompletionUsage    `json:"usage"`
+	FallbackUsed bool                   `json:"fallback_used"`
 }
 
 type chatCompletionChoice struct {
@@ -548,7 +560,23 @@ func newChatCompletionResponse(result domain.ChatResult) chatCompletionResponse 
 				FinishReason: &reason,
 			},
 		},
-		Usage: newChatCompletionUsage(result.Usage),
+		Usage:        newChatCompletionUsage(result.Usage),
+		FallbackUsed: result.FallbackUsed,
+	}
+}
+
+// logAttempts records which models a request tried and how long each took, to
+// tell a slow model from a long fallback chain. Prompts are never logged.
+func (s *Server) logAttempts(r *http.Request, attempts []domain.Attempt) {
+	for i, attempt := range attempts {
+		s.logger.InfoContext(r.Context(), "model attempt",
+			"path", r.URL.Path,
+			"attempt", i+1,
+			"model", attempt.Model,
+			"status", attempt.Status,
+			"latency_ms", attempt.LatencyMillis,
+			"error", attempt.Error,
+		)
 	}
 }
 
