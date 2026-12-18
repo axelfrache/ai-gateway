@@ -835,6 +835,7 @@ func TestChatCompletionsEndpointReasoningEffort(t *testing.T) {
 		{"low", "low", http.StatusOK, domain.ReasoningEffortLow},
 		{"medium", "medium", http.StatusOK, domain.ReasoningEffortMedium},
 		{"high", "high", http.StatusOK, domain.ReasoningEffortHigh},
+		{"streamed", "medium", http.StatusOK, domain.ReasoningEffortMedium},
 		{"unknown", "extreme", http.StatusBadRequest, ""},
 		{"wrong case", "High", http.StatusBadRequest, ""},
 		{"empty", "", http.StatusBadRequest, ""},
@@ -851,6 +852,9 @@ func TestChatCompletionsEndpointReasoningEffort(t *testing.T) {
 
 			payload := map[string]any{
 				"messages": []map[string]any{{"role": "user", "content": "hello"}},
+			}
+			if tt.name == "streamed" {
+				payload["stream"] = true
 			}
 			if tt.effort == "null" {
 				payload["reasoning_effort"] = nil
