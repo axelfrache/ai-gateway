@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frachea/ai-gateway/internal/domain"
 )
@@ -13,11 +14,12 @@ import (
 // recordingProvider answers every chat with a fixed script per model and
 // remembers which candidates were tried, in order.
 type recordingProvider struct {
-	tried  []string
-	failAt map[string]int
-	calls  map[string]int
-	reply  func(call int) domain.ChatResponse
-	total  int
+	tried   []string
+	efforts []domain.ReasoningEffort
+	failAt  map[string]int
+	calls   map[string]int
+	reply   func(call int) domain.ChatResponse
+	total   int
 }
 
 func (p *recordingProvider) Generate(_ context.Context, model string, _ domain.GenerateRequest) (domain.GenerateResponse, error) {
@@ -25,8 +27,9 @@ func (p *recordingProvider) Generate(_ context.Context, model string, _ domain.G
 	return domain.GenerateResponse{Model: model, Text: "ok"}, nil
 }
 
-func (p *recordingProvider) Chat(_ context.Context, model string, _ domain.ChatRequest) (domain.ChatResponse, error) {
+func (p *recordingProvider) Chat(_ context.Context, model string, req domain.ChatRequest) (domain.ChatResponse, error) {
 	p.tried = append(p.tried, model)
+	p.efforts = append(p.efforts, req.ReasoningEffort)
 	if p.calls == nil {
 		p.calls = map[string]int{}
 	}
@@ -336,5 +339,75 @@ func TestPreferFirstOnlyReordersTheChain(t *testing.T) {
 	}
 	if got := preferFirst([]string{"a", "b"}, "gone"); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Fatalf("a model outside the chain must not be added, got %v", got)
+	}
+}
+
+func TestReasoningEffortReachesEveryAttempt(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*testing.T, *recordingProvider) *AIService
+		req   domain.ChatRequest
+		tried []string
+	}{
+		{
+			name: "named route with fallback",
+			setup: func(t *testing.T, provider *recordingProvider) *AIService {
+				provider.failAt = map[string]int{"p:big-a": 1}
+				return routedService(t, provider)
+			},
+			req:   domain.ChatRequest{Model: "ai-gateway:heavy"},
+			tried: []string{"p:big-a", "p:big-b"},
+		},
+		{
+			name: "tool route",
+			setup: func(t *testing.T, provider *recordingProvider) *AIService {
+				service := routedService(t, provider)
+				if err := service.SetToolRoutes([]ToolRoute{{Pattern: "emit_flow_draft", Route: "light"}}); err != nil {
+					t.Fatal(err)
+				}
+				return service
+			},
+			req:   domain.ChatRequest{Tools: toolsJSON("emit_flow_draft")},
+			tried: []string{"p:small-a"},
+		},
+		{
+			name: "every round of the tool loop",
+			setup: func(t *testing.T, provider *recordingProvider) *AIService {
+				return toolLoopService(t, provider, true)
+			},
+			tried: []string{"p:tool-a", "p:tool-b", "p:tool-b"},
+		},
+		{
+			name: "client-managed tools",
+			setup: func(t *testing.T, provider *recordingProvider) *AIService {
+				service := toolLoopService(t, provider, false)
+				provider.reply = nil
+				return service
+			},
+			req:   domain.ChatRequest{Tools: toolsJSON("client_tool"), DisableServerTools: true},
+			tried: []string{"p:tool-a", "p:tool-b"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &recordingProvider{}
+			service := tc.setup(t, provider)
+			service.SetRequestBudget(time.Minute)
+
+			req := tc.req
+			req.Messages = userMessage("hi")
+			req.ReasoningEffort = domain.ReasoningEffortLow
+			if _, err := service.Chat(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(provider.tried, tc.tried) {
+				t.Fatalf("expected attempts %v, got %v", tc.tried, provider.tried)
+			}
+			for i, effort := range provider.efforts {
+				if effort != domain.ReasoningEffortLow {
+					t.Fatalf("attempt %d on %s lost the effort: %q", i+1, provider.tried[i], effort)
+				}
+			}
+		})
 	}
 }

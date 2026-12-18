@@ -295,6 +295,15 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		maxOutputTokens = payload.MaxCompletionTokens
 	}
 
+	var reasoningEffort domain.ReasoningEffort
+	if payload.ReasoningEffort != nil {
+		reasoningEffort = domain.ReasoningEffort(*payload.ReasoningEffort)
+		if !reasoningEffort.Valid() {
+			writeError(w, http.StatusBadRequest, domain.InvalidReasoningEffort(*payload.ReasoningEffort).Error(), nil)
+			return
+		}
+	}
+
 	result, err := s.service.Chat(r.Context(), domain.ChatRequest{
 		Messages:        domainMessages(payload.Messages),
 		Model:           payload.Model,
@@ -304,6 +313,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		ResponseSchema:  responseSchema,
 		Tools:           payload.Tools,
 		ToolChoice:      payload.ToolChoice,
+		ReasoningEffort: reasoningEffort,
 
 		DisableServerTools: payload.MCPEnabled != nil && !*payload.MCPEnabled,
 	})
@@ -354,6 +364,7 @@ type chatCompletionRequest struct {
 	ResponseFormat      json.RawMessage `json:"response_format,omitempty"`
 	Tools               json.RawMessage `json:"tools,omitempty"`
 	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	ReasoningEffort     *string         `json:"reasoning_effort,omitempty"`
 	MCPEnabled          *bool           `json:"mcp_enabled,omitempty"`
 }
 
